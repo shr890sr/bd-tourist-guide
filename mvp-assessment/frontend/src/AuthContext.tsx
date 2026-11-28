@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { api } from './api'
 
 type AuthUser = { id: number; email: string; role: string }
-type AuthResponse = { access_token: string; token_type: string; role?: string; user?: AuthUser }
+type AuthResponse = { access_token: string; token_type: string; role: string; user: AuthUser }
 type AuthContextValue = { token: string | null; role: string | null; user: AuthUser | null; authLoading: boolean; signIn: (data: AuthResponse) => void; updateUser: (user: AuthUser) => void; signOut: () => Promise<void> }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
@@ -10,10 +10,9 @@ const TOKEN_KEY = 'access_token'
 const USER_KEY = 'auth_user'
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY))
-  const [user, setUser] = useState<AuthUser | null>(() => {
-    const saved = localStorage.getItem(USER_KEY)
-    return saved ? JSON.parse(saved) as AuthUser : null
-  })
+  // Never hydrate identity or permissions from localStorage. The token is the
+  // only persisted auth value; the backend supplies the authoritative user.
+  const [user, setUser] = useState<AuthUser | null>(null)
   const [authLoading, setAuthLoading] = useState(() => Boolean(localStorage.getItem(TOKEN_KEY)))
 
   useEffect(() => {
@@ -35,17 +34,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!token) {
+      setUser(null)
       setAuthLoading(false)
       return
     }
     let active = true
     setAuthLoading(true)
-    api.get<AuthUser>('/auth/me', { headers: { Authorization: `Bearer ${token}` } })
+    api.get<AuthUser>('/auth/me', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Cache-Control': 'no-cache',
+      },
+    })
       .then(({ data }) => {
         if (!active) return
-        // The /me response is authoritative, including its role; don't retain
-        // a potentially stale role from the user object loaded from storage.
-        const authenticatedUser = { ...data, role: data.role || 'user' }
+        const authenticatedUser = data
         localStorage.setItem(USER_KEY, JSON.stringify(authenticatedUser))
         setUser(authenticatedUser)
       })
@@ -61,12 +64,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [token])
 
   function signIn(data: AuthResponse) {
-    const authenticatedUser = data.user
-      ? { ...data.user, role: data.role || data.user.role || 'user' }
-      : null
+    const authenticatedUser = { ...data.user, role: data.role }
     localStorage.setItem(TOKEN_KEY, data.access_token)
-    if (authenticatedUser) localStorage.setItem(USER_KEY, JSON.stringify(authenticatedUser))
-    else localStorage.removeItem(USER_KEY)
+    localStorage.setItem(USER_KEY, JSON.stringify(authenticatedUser))
     setToken(data.access_token)
     setUser(authenticatedUser)
     setAuthLoading(true)
